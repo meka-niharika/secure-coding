@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Secure Auth Service</title>
+    <style>
+        body { font-family: Arial, sans-serif; max-width: 450px; margin: 50px auto; background: #f4f6f8; color: #222; }
+        .card { background: white; padding: 25px; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); }
+        input { width: 100%; box-sizing: border-box; padding: 10px; margin: 8px 0; border: 1px solid #ccc; border-radius: 4px; font-size: 14px; }
+        button { width: 100%; padding: 10px; background: #0056b3; color: white; border: none; border-radius: 4px; cursor: pointer; margin-top: 10px; font-size: 15px; }
+        button:hover { background: #004494; }
+        button.secondary { background: #6c757d; }
+        button.danger { background: #c82333; }
+        .link-btn { background: none; color: #0056b3; text-decoration: underline; border: none; padding: 5px; margin-top: 12px; cursor: pointer; font-size: 14px; }
+        .hidden { display: none; }
+        #qrBox { text-align: center; margin: 15px 0; }
+        
+        /* Clean Status Message Banner */
+        .msg-box { padding: 12px; border-radius: 5px; margin-bottom: 15px; font-size: 14px; text-align: center; }
+        .msg-success { background: #d4edda; color: #155724; border: 1px solid #c3e6cb; }
+        .msg-error { background: #f8d7da; color: #721c24; border: 1px solid #f5c6cb; }
+    </style>
+</head>
+<body>
+    <h2 style="text-align:center;">Secure Auth Service</h2>
+
+    <!-- CLEAN STATUS MESSAGE BANNER -->
+    <div id="statusBanner" class="msg-box hidden"></div>
+
+    <!-- STEP 1: LOGIN SCREEN -->
+    <div id="loginView" class="card">
+        <h3>Login</h3>
+        <input id="logUser" placeholder="Username">
+        <input id="logPass" type="password" placeholder="Password">
+        
+        <div id="otpFieldBox" class="hidden">
+            <input id="logOtp" placeholder="Enter 6-digit MFA OTP">
+        </div>
+
+        <button onclick="login()">Login</button>
+        <button class="link-btn" onclick="showView('registerView')">First time? Register here</button>
+    </div>
+
+    <!-- STEP 2: REGISTER SCREEN -->
+    <div id="registerView" class="card hidden">
+        <h3>Create Account</h3>
+        <input id="regUser" placeholder="Choose Username">
+        <input id="regPass" type="password" placeholder="Choose Password (min 8 chars)">
+        <button onclick="register()">Register</button>
+        <button class="link-btn" onclick="showView('loginView')">Already have an account? Back to Login</button>
+    </div>
+
+    <!-- STEP 3: MFA PROMPT SCREEN -->
+    <div id="mfaPromptView" class="card hidden">
+        <h3>Enable Two-Factor Authentication (MFA)?</h3>
+        <p style="font-size:14px; color:#555;">Protect your account with a 6-digit Authenticator app code.</p>
+        <button onclick="enableMfa()">Yes, Enable MFA</button>
+        <button class="secondary" onclick="showView('dashboardView')">Skip for Now</button>
+        <div id="qrBox"></div>
+        <button id="continueBtn" class="hidden" onclick="showView('dashboardView')">Done Scanning &rarr; Continue</button>
+    </div>
+
+    <!-- STEP 4: LOGGED-IN DASHBOARD -->
+    <div id="dashboardView" class="card hidden">
+        <h3>Authenticated Session</h3>
+        <p id="welcomeText" style="font-weight:bold; color:#0056b3;"></p>
+        <button onclick="accessProtected()">Access Protected Route</button>
+        <button onclick="refreshTokens()">Refresh Session</button>
+        <button class="danger" onclick="logout()">Logout</button>
+    </div>
+
+    <script>
+        let accessToken = "";
+        let refreshToken = "";
+
+        function showMessage(text, isSuccess = true) {
+            const banner = document.getElementById("statusBanner");
+            banner.textContent = text;
+            banner.className = "msg-box " + (isSuccess ? "msg-success" : "msg-error");
+        }
+
+        function clearMessage() {
+            document.getElementById("statusBanner").classList.add("hidden");
+        }
+
+        function showView(viewId) {
+            clearMessage();
+            ["loginView", "registerView", "mfaPromptView", "dashboardView"].forEach(id => {
+                document.getElementById(id).classList.add("hidden");
+            });
+            document.getElementById(viewId).classList.remove("hidden");
+        }
+
+        async function register() {
+            const username = document.getElementById("regUser").value;
+            const password = document.getElementById("regPass").value;
+            const res = await fetch("/register", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ username, password })
+            });
+            const data = await res.json();
+
+            if (res.status === 201) {
+                document.getElementById("logUser").value = username;
+                document.getElementById("logPass").value = "";
+                document.getElementById("otpFieldBox").classList.add("hidden");
+                showView("loginView");
+                showMessage(data.message, true);
+            } else {
+                showMessage(data.error, false);
+            }
+        }
+
+        async function login() {
+            const username = document.getElementById("logUser").value;
+            const password = document.getElementById("logPass").value;
+            const totp_code = document.getElementById("logOtp").value;
+
+            const res = await fetch("/login", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ username, password, totp_code })
+            });
+            const data = await res.json();
+
+            if (res.status === 401 && data.error && data.error.includes("MFA TOTP")) {
+                document.getElementById("otpFieldBox").classList.remove("hidden");
+                showMessage("MFA is enabled on this account. Please enter your 6-digit OTP.", false);
+                return;
+            }
+
+            if (res.status === 200) {
+                accessToken = data.access_token;
+                refreshToken = data.refresh_token;
+                document.getElementById("welcomeText").textContent = `Welcome, ${username}!`;
+
+                if (!totp_code) {
+                    document.getElementById("qrBox").innerHTML = "";
+                    document.getElementById("continueBtn").classList.add("hidden");
+                    showView("mfaPromptView");
+                    showMessage("Login successful!", true);
+                } else {
+                    showView("dashboardView");
+                    showMessage("Login verified with MFA!", true);
+                }
+            } else {
+                showMessage(data.error, false);
+            }
+        }
+
+        async function enableMfa() {
+            const res = await fetch("/enable-mfa", {
+                method: "POST",
+                headers: { "Authorization": `Bearer ${accessToken}` }
+            });
+            const data = await res.json();
+
+            if (res.status === 200) {
+                document.getElementById("qrBox").innerHTML = `
+                    <p><b>Scan with Authenticator App:</b></p>
+                    <img src="${data.qr_image}" alt="MFA QR" style="width:180px; height:180px;">
+                    <p style="font-size:12px; color:#555;">Manual Secret Key: <b>${data.secret}</b></p>
+                `;
+                document.getElementById("continueBtn").classList.remove("hidden");
+                showMessage("Scan the QR code below with your Authenticator app.", true);
+            } else {
+                showMessage(data.error, false);
+            }
+        }
+
+        async function accessProtected() {
+            const res = await fetch("/protected", {
+                headers: { "Authorization": `Bearer ${accessToken}` }
+            });
+            const data = await res.json();
+            showMessage(res.status === 200 ? data.message : data.error, res.status === 200);
+        }
+
+        async function refreshTokens() {
+            const res = await fetch("/refresh", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ refresh_token: refreshToken })
+            });
+            const data = await res.json();
+
+            if (res.status === 200) {
+                accessToken = data.access_token;
+                refreshToken = data.refresh_token;
+                showMessage("Session refreshed! New tokens issued and old refresh token revoked.", true);
+            } else {
+                showMessage(data.error, false);
+            }
+        }
+
+        async function logout() {
+            const res = await fetch("/logout", {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    "Authorization": `Bearer ${accessToken}`
+                },
+                body: JSON.stringify({ refresh_token: refreshToken })
+            });
+            const data = await res.json();
+
+            accessToken = "";
+            refreshToken = "";
+            document.getElementById("logPass").value = "";
+            document.getElementById("logOtp").value = "";
+            document.getElementById("otpFieldBox").classList.add("hidden");
+            showView("loginView");
+            showMessage(data.message || "Logged out successfully.", true);
+        }
+    </script>
+</body>
+</html>

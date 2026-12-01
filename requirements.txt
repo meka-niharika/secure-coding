@@ -1,0 +1,6 @@
+flask
+bcrypt
+pyjwt
+pyotp
+python-dotenv
+requests
